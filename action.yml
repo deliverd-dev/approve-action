@@ -1,0 +1,107 @@
+name: Deliverd Approval
+description: >-
+  Hold a job until a person approves it, then continue or fail the step on
+  their decision.
+author: Deliverd
+
+branding:
+  icon: user-check
+  color: blue
+
+inputs:
+  title:
+    description: What is being asked, as a headline, e.g. "Deploy v4.2 to production?"
+    required: true
+  token:
+    description: >-
+      A Deliverd API token with approvals:write and approvals:read. Store it as
+      a repository secret and pass it as ${{ secrets.DELIVERD_TOKEN }}.
+    required: true
+  why:
+    description: Why, what it affects, what it costs. The approver reads this first.
+    required: false
+  approvers:
+    description: >-
+      Who may decide, one per line or comma-separated: emails, user ids, or the
+      name of a team or workspace. Your organisation's admins when omitted.
+    required: false
+  risk:
+    description: low, medium, high or critical. Medium when omitted.
+    required: false
+  input:
+    description: >-
+      The values the next step will run with, as a JSON object. The approver
+      sees them, and the approved values come back in the approved-input output.
+    required: false
+  editable:
+    description: Fields of input the approver may correct before approving, one per line.
+    required: false
+  timeout-minutes:
+    description: >-
+      How long to wait for a decision. When it passes, the request is withdrawn
+      and the step fails.
+    required: false
+    default: "60"
+  fail-on-reject:
+    description: >-
+      Fail the step on anything but an approval. Set to "false" to carry on and
+      branch on the status output instead.
+    required: false
+    default: "true"
+  ref:
+    description: >-
+      Your own reference for the request. Defaults to the repository, run id,
+      attempt and job.
+    required: false
+  url:
+    description: Your Deliverd URL. Only needed if you do not use https://deliverd.dev.
+    required: false
+    default: https://deliverd.dev
+
+outputs:
+  status:
+    description: approved, rejected, changes_requested, expired or cancelled.
+    value: ${{ steps.ask.outputs.status }}
+  approved:
+    description: '"true" when approved, otherwise "false".'
+    value: ${{ steps.ask.outputs.approved }}
+  approval-id:
+    description: The request's id in Deliverd.
+    value: ${{ steps.ask.outputs.approval-id }}
+  url:
+    description: The page the approver decided on.
+    value: ${{ steps.ask.outputs.url }}
+  decided-by:
+    description: Who decided.
+    value: ${{ steps.ask.outputs.decided-by }}
+  note:
+    description: The approver's reason, when they gave one.
+    value: ${{ steps.ask.outputs.note }}
+  approved-input:
+    description: >-
+      When input was sent and approved, the values to run with as JSON, with
+      any corrections the approver made. Empty otherwise.
+    value: ${{ steps.ask.outputs.approved-input }}
+
+runs:
+  using: composite
+  steps:
+    # Every input reaches the script as an environment variable, never through
+    # `${{ }}` inside `run:`. That is textual substitution, and a title built
+    # from a branch name or a pull request title is attacker-controlled on a
+    # fork.
+    - id: ask
+      shell: bash
+      env:
+        INPUT_TITLE: ${{ inputs.title }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_WHY: ${{ inputs.why }}
+        INPUT_APPROVERS: ${{ inputs.approvers }}
+        INPUT_RISK: ${{ inputs.risk }}
+        INPUT_INPUT: ${{ inputs.input }}
+        INPUT_EDITABLE: ${{ inputs.editable }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        INPUT_FAIL_ON_REJECT: ${{ inputs.fail-on-reject }}
+        INPUT_REF: ${{ inputs.ref }}
+        INPUT_URL: ${{ inputs.url }}
+      run: node "$GITHUB_ACTION_PATH/ask.mjs"
