@@ -14,8 +14,9 @@ inputs:
     required: true
   token:
     description: >-
-      A Deliverd API token with approvals:write and approvals:read. Store it as
-      a repository secret and pass it as ${{ secrets.DELIVERD_TOKEN }}.
+      A Deliverd API token with approvals:write and approvals:read, and
+      flows:read and flows:write if you use flow-external-id. Store it as a
+      repository secret and pass it as ${{ secrets.DELIVERD_TOKEN }}.
     required: true
   why:
     description: Why, what it affects, what it costs. The approver reads this first.
@@ -53,6 +54,22 @@ inputs:
       Your own reference for the request. Defaults to the repository, run id,
       attempt and job.
     required: false
+  flow:
+    description: >-
+      The id of a project (flow) for the request to join, so it sits on one
+      timeline with the rest of that piece of work. The project must be open.
+    required: false
+  flow-external-id:
+    description: >-
+      Your own reference for a project (flow), e.g. release-4.2. The open
+      project with this reference is joined, or started when there is none.
+      Use instead of flow.
+    required: false
+  flow-title:
+    description: >-
+      The title of a project started by flow-external-id. Defaults to the
+      reference itself.
+    required: false
   url:
     description: Your Deliverd URL. Only needed if you do not use https://deliverd.dev.
     required: false
@@ -82,6 +99,9 @@ outputs:
       When input was sent and approved, the values to run with as JSON, with
       any corrections the approver made. Empty otherwise.
     value: ${{ steps.ask.outputs.approved-input }}
+  flow-id:
+    description: The project (flow) the request joined. Empty when it joined none.
+    value: ${{ steps.ask.outputs.flow-id }}
 
 runs:
   using: composite
@@ -103,5 +123,8 @@ runs:
         INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         INPUT_FAIL_ON_REJECT: ${{ inputs.fail-on-reject }}
         INPUT_REF: ${{ inputs.ref }}
+        INPUT_FLOW: ${{ inputs.flow }}
+        INPUT_FLOW_EXTERNAL_ID: ${{ inputs.flow-external-id }}
+        INPUT_FLOW_TITLE: ${{ inputs.flow-title }}
         INPUT_URL: ${{ inputs.url }}
       run: node "$GITHUB_ACTION_PATH/ask.mjs"

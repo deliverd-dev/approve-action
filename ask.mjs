@@ -14,6 +14,7 @@ export const POLL_SECONDS = 10;
 export const HOSTED = "https://deliverd.dev";
 const SETTLED = new Set(["approved", "rejected", "changes_requested", "expired", "cancelled"]);
 const RISKS = new Set(["low", "medium", "high", "critical"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** One entry per non-empty line, trimmed. Commas also separate, for one-line YAML. */
 export function lines(value) {
@@ -63,8 +64,19 @@ export function readInputs(env) {
     throw new Error("`timeout-minutes` is a number of minutes greater than zero.");
   }
 
+  const flow = (env.INPUT_FLOW ?? "").trim() || undefined;
+  const flowExternalId = (env.INPUT_FLOW_EXTERNAL_ID ?? "").trim() || undefined;
+  if (flow && flowExternalId) {
+    throw new Error("Pass `flow` or `flow-external-id`, not both: one names the project (flow), the other finds or starts it.");
+  }
+  if (flow && !UUID.test(flow)) throw new Error(`\`flow\` is a flow id, a UUID, not "${flow}". To name it by your own reference, use \`flow-external-id\`.`);
+  if (flowExternalId && flowExternalId.length > 200) throw new Error("`flow-external-id` is at most 200 characters.");
+
   return {
     title,
+    flow,
+    flowExternalId,
+    flowTitle: (env.INPUT_FLOW_TITLE ?? "").trim().slice(0, 200) || undefined,
     why: (env.INPUT_WHY ?? "").trim() || undefined,
     approvers: lines(env.INPUT_APPROVERS),
     risk,
@@ -127,8 +139,32 @@ export function githubContext(env) {
   };
 }
 
+/**
+ * The project (flow) the approval joins, if any: the id as given, or the open
+ * flow started with `flow-external-id`, started now when there is none. Found
+ * before it is started, so every job of a release that names the same
+ * reference lands in one project rather than one each.
+ *
+ * Two jobs starting at the same moment can each find nothing and each start
+ * one. That is a second project with the same reference, not a lost approval,
+ * and the next run finds the newer of the two.
+ */
+export async function resolveFlow(inputs, call) {
+  if (inputs.flow) return inputs.flow;
+  if (!inputs.flowExternalId) return undefined;
+  const query = `?externalId=${encodeURIComponent(inputs.flowExternalId)}&status=open&limit=1`;
+  const found = await call("GET", `/flows${query}`);
+  const existing = found?.flows?.[0];
+  if (existing) return existing.id;
+  const started = await call("POST", "/flows", {
+    title: inputs.flowTitle ?? inputs.flowExternalId,
+    externalId: inputs.flowExternalId,
+  });
+  return started.id;
+}
+
 /** The body of POST /api/v1/approvals. */
-export function requestBody(inputs, context) {
+export function requestBody(inputs, context, flowId) {
   const expiresAt = new Date(Date.now() + inputs.timeoutMinutes * 60_000).toISOString();
   return {
     title: inputs.title,
@@ -138,6 +174,7 @@ export function requestBody(inputs, context) {
     input: inputs.input,
     editableFields: inputs.editable.length > 0 ? inputs.editable : undefined,
     externalId: inputs.ref ?? context.ref,
+    flowId,
     links: context.links.length > 0 ? context.links : undefined,
     factors: context.factors.length > 0 ? context.factors : undefined,
     metadata: context.metadata,
@@ -153,7 +190,7 @@ export function requestBody(inputs, context) {
  * cannot contain, or a note with a newline in it would corrupt every output
  * after it.
  */
-export function outputLines(approval) {
+export function outputLines(approval, flowId) {
   const values = {
     status: approval.status,
     approved: String(approval.status === "approved"),
@@ -164,6 +201,7 @@ export function outputLines(approval) {
     // Only on an approval: never hand a later step values nobody agreed to.
     "approved-input":
       approval.status === "approved" && approval.approvedInput ? JSON.stringify(approval.approvedInput) : "",
+    "flow-id": flowId ?? "",
   };
   const out = [];
   for (const [name, value] of Object.entries(values)) {
@@ -256,7 +294,9 @@ export async function main(env = process.env) {
   const context = githubContext(env);
   const call = (method, path, body) => api(inputs.baseUrl, inputs.token, method, path, body);
 
-  let approval = await call("POST", "/approvals", requestBody(inputs, context));
+  const flowId = await resolveFlow(inputs, call);
+  if (flowId && inputs.flowExternalId) console.log(`In project (flow) ${flowId}`);
+  let approval = await call("POST", "/approvals", requestBody(inputs, context, flowId));
   console.log(`Asked: ${approval.title}`);
   console.log(`Waiting for a decision on ${approval.url}`);
   // Visible on the run's page while the job waits, not only in the log.
@@ -296,7 +336,7 @@ export async function main(env = process.env) {
   }
   settled = true;
 
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputLines(approval));
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputLines(approval, flowId));
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary(approval));
 
   if (approval.status === "approved") {

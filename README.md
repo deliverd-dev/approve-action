@@ -31,6 +31,7 @@ jobs:
 1. Sign up at [deliverd.dev](https://deliverd.dev). It is free to start.
 2. Create a token under **Settings → API tokens** with `approvals:write` and
    `approvals:read`.
+   Add `flows:read` and `flows:write` if you use `flow-external-id`.
 3. Save it as a repository secret named `DELIVERD_TOKEN`.
 
 ## Inputs
@@ -47,6 +48,9 @@ jobs:
 | `timeout-minutes` | `60` | How long to wait. When it passes, the request is withdrawn and the step fails. |
 | `fail-on-reject` | `true` | Set to `false` to carry on and branch on `status` instead. |
 | `ref` | | Your own reference for the request. Defaults to the repository, run, attempt and job. |
+| `flow` | | The id of a project (flow) for the request to join. The project must be open. |
+| `flow-external-id` | | Your own reference for a project (flow), such as `release-4.2`. The open project with this reference is joined, or started when there is none. Use instead of `flow`. |
+| `flow-title` | | The title of a project started by `flow-external-id`. Defaults to the reference. |
 | `url` | `https://deliverd.dev` | Only if your organisation uses its own Deliverd address. |
 
 ## Outputs
@@ -60,6 +64,7 @@ jobs:
 | `decided-by` | Who decided. |
 | `note` | Their reason, when they gave one. |
 | `approved-input` | With `input`, the approved values as JSON, including any corrections. Empty unless approved. |
+| `flow-id` | The project (flow) the request joined. Empty when it joined none. |
 
 ## Let the approver adjust a value
 
@@ -75,6 +80,21 @@ jobs:
 - env:
     APPROVED: ${{ steps.approval.outputs.approved-input }}
   run: ./scale.sh "$(jq -r .replicas <<< "$APPROVED")"
+```
+
+## Keep a release's approvals in one project
+
+A project (a flow, in the API) puts one piece of work's approvals, reviews and
+publishes on one timeline. Every job that names the same `flow-external-id`
+joins the same open project; the first one starts it.
+
+```yaml
+- uses: deliverd-dev/approve-action@v1
+  with:
+    title: Deploy ${{ github.ref_name }} to production?
+    flow-external-id: release-${{ github.ref_name }}
+    flow-title: Release ${{ github.ref_name }}
+    token: ${{ secrets.DELIVERD_TOKEN }}
 ```
 
 ## Branch instead of failing

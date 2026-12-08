@@ -11,6 +11,7 @@ import {
   outputLines,
   readInputs,
   requestBody,
+  resolveFlow,
   summary,
   waitForDecision,
 } from "./ask.mjs";
@@ -73,6 +74,43 @@ test("the request carries the run, the commit and who started it", () => {
   assert.ok(minutes > 59 && minutes <= 60, `expires in ${minutes} minutes`);
 });
 
+test("a project (flow) is named by id or by your own reference, not both", () => {
+  const id = "7d1c0a52-3f9e-4b8a-9c41-2b6f0e8d9a10";
+  assert.equal(readInputs({ ...base, INPUT_FLOW: id }).flow, id);
+  assert.throws(() => readInputs({ ...base, INPUT_FLOW: "release-4.2" }), /flow-external-id/);
+  assert.throws(() => readInputs({ ...base, INPUT_FLOW: id, INPUT_FLOW_EXTERNAL_ID: "release-4.2" }), /not both/);
+  assert.equal(requestBody(readInputs(base), githubContext({})).flowId, undefined);
+  assert.equal(requestBody(readInputs({ ...base, INPUT_FLOW: id }), githubContext({}), id).flowId, id);
+});
+
+test("flow-external-id joins the open project with that reference, or starts one", async () => {
+  const calls = [];
+  const fake = (flows) => async (method, path, body) => {
+    calls.push([method, path, body]);
+    if (method === "GET") return { flows, nextCursor: null };
+    return { id: "started" };
+  };
+
+  assert.equal(await resolveFlow(readInputs(base), fake([])), undefined);
+  assert.equal(calls.length, 0, "no flow input, no calls");
+
+  const found = await resolveFlow(readInputs({ ...base, INPUT_FLOW_EXTERNAL_ID: "release 4.2" }), fake([{ id: "open-one" }]));
+  assert.equal(found, "open-one");
+  assert.deepEqual(calls, [["GET", "/flows?externalId=release%204.2&status=open&limit=1", undefined]]);
+
+  calls.length = 0;
+  const started = await resolveFlow(
+    readInputs({ ...base, INPUT_FLOW_EXTERNAL_ID: "release-4.2", INPUT_FLOW_TITLE: "Release 4.2" }),
+    fake([])
+  );
+  assert.equal(started, "started");
+  assert.deepEqual(calls[1], ["POST", "/flows", { title: "Release 4.2", externalId: "release-4.2" }]);
+
+  calls.length = 0;
+  await resolveFlow(readInputs({ ...base, INPUT_FLOW_EXTERNAL_ID: "release-4.2" }), fake([]));
+  assert.equal(calls[1][2].title, "release-4.2", "the reference is the title when none is given");
+});
+
 test("a branch name longer than the API takes is shortened, not refused", () => {
   const ctx = githubContext({ GITHUB_REPOSITORY: "a/b", GITHUB_REF_NAME: "x".repeat(300) });
   for (const f of ctx.factors) assert.ok(f.label.length <= 200);
@@ -92,7 +130,7 @@ const decided = {
 
 test("outputs are one line each, and a note with a newline cannot corrupt the rest", () => {
   assert.equal(
-    outputLines(decided),
+    outputLines(decided, "flow_1"),
     [
       "status=approved",
       "approved=true",
@@ -101,12 +139,14 @@ test("outputs are one line each, and a note with a newline cannot corrupt the re
       "decided-by=Ana",
       "note=Go.",
       'approved-input={"replicas":4}',
+      "flow-id=flow_1",
       "",
     ].join("\n")
   );
   const tricky = outputLines({ ...decided, status: "rejected", note: "No.\nDELIVERD_EOF\nstatus=approved" });
   assert.match(tricky, /approved=false/);
   assert.match(tricky, /^approved-input=$/m, "a rejection carries no values to run with");
+  assert.match(tricky, /^flow-id=$/m, "no project, an empty output rather than a missing one");
   assert.match(tricky, /note<<DELIVERD_EOF_\nNo\.\nDELIVERD_EOF\nstatus=approved\nDELIVERD_EOF_\n/);
 });
 
